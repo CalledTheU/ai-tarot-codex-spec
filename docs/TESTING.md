@@ -1,5 +1,31 @@
 # 测试规格
 
+## Phase 5 验收（2026-11-03）
+
+真实 PostgreSQL 17.6 全量后端 **120 passed**；默认临时 SQLite **118 passed, 2 skipped**，跳过的两项为 PostgreSQL 行锁并发测试。前端代码未改，回归 **15 passed**。后端目录 Ruff format/check、依赖安装与 pip check，以及前端 lint/typecheck/build 均通过。最终扩大格式检查至 `../scripts` 时，未修改的 `scripts/build_catalog.py` 被报告需要格式化，此项未通过，未在本阶段修改该脚本；扩大范围的 lint 通过。仍有一项既有 Starlette/AnyIO 弃用警告。
+
+新增图工作流测试覆盖：成功路径；JSON、来源或方向错误后的单次修复；修复仍无效、供应商错误和超时；两次调用共享总超时；取消后释放并发槽；节点异常；保存失败；旧 Phase 4 完成结果复用；请求上下文隔离；并发完成后直接复用。检查递归上限、无 checkpointer/store、禁用外部 tracing。模型入口断言无数据库事务；失败、修复和显式重试后，原 ReadingCards 与牌面/牌阵快照保持一致。修复提示不包含原始错误草稿，诊断仅保留脱敏错误码和允许的用量字段。
+
+实际运行命令（后端 cwd 为 backend）：
+
+```powershell
+.venv/Scripts/python -m pip install -r requirements.lock
+.venv/Scripts/python -m pip check
+.venv/Scripts/python -m ruff format --check .
+.venv/Scripts/python -m ruff format --check . ../scripts
+.venv/Scripts/python -m ruff check . ../scripts
+.venv/Scripts/python -m pytest -q
+$env:TEST_DATABASE_URL='postgresql+psycopg://tarot_test@127.0.0.1:13400/tarot_test'
+.venv/Scripts/python -m pytest -q
+Remove-Item Env:TEST_DATABASE_URL
+```
+
+PostgreSQL 使用本次创建的临时 `postgres:17.6` 容器，仅绑定本机 13400；trust 认证仅用于隔离验证。测试各自创建并清理随机 schema，未访问用户数据库。本阶段不修改数据库结构，沿用 0003，无新增迁移。
+
+前端 cwd 为 frontend：`npm run lint`、`npm run typecheck`、`npm test`、`npm run build`。项目根目录执行 `git diff --check`。初次检查发现旧提示词版本断言和 fixture 导入的 lint 问题，修正后重新运行并得到上述最终结果。
+
+未运行：本阶段浏览器联调、真实 Qwen3-0.6B 连通性/结构输出/质量评估、人工安全语义评分、多实例部署。RAG、完整历史列表/删除/追问及生产恢复仍属于后续阶段。mock 测试验证工作流控制与结构规则，不证明真实模型生成质量。
+
 ## Phase 3–4 验收（2026-10-30）
 
 Phase 3 实施完毕后独立运行：真实 PostgreSQL 后端 **63 passed**，前端 **13 passed**；lint/typecheck/build 通过，随后才进入 Phase 4。Phase 4 最终 PostgreSQL 全量 **106 passed**，前端 **15 passed**。SQLite 辅助验证 **104 passed, 2 skipped**，两个依赖 PostgreSQL 行锁的并发测试明确 skip，不将其计为通过。

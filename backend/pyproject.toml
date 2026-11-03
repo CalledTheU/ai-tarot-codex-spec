@@ -15,6 +15,7 @@ dependencies = [
   "psycopg[binary]==3.2.12",
   "argon2-cffi==25.1.0",
   "httpx==0.28.1",
+  "langgraph==1.2.19",
 ]
 
 [project.optional-dependencies]

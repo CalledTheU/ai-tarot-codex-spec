@@ -3,84 +3,25 @@
 # Date: 2026-10-30
 
 import asyncio
-import json
 import time
 from datetime import UTC, datetime, timedelta
 from threading import BoundedSemaphore
 from uuid import uuid4
 
 from fastapi import HTTPException
-from pydantic import ValidationError
 from sqlalchemy import func, select
+from sqlalchemy.exc import SQLAlchemyError
 
+from app.agent.context import source_context
+from app.agent.graph import build_graph, run_graph
+from app.agent.prompts import PROMPT_VERSION
 from app.config import settings
-from app.llm import ModelUnavailable
 from app.models import AgentRun, Reading
 from app.repositories.readings import lock_user
-from app.schemas import Interpretation
 from app.services.readings import require_owned
 
-PROMPT_VERSION = "basic-interpretation-v1"
 # shortcut: global model concurrency is per worker; run one worker until proxy-wide limits exist.
 model_slots = BoundedSemaphore(settings.model_max_concurrency)
-
-
-def source_context(reading):
-    cards, sources = [], []
-    for card in reading.cards_snapshot:
-        snapshot = card["card_snapshot"]
-        reference = snapshot["source_reference"]
-        source_id = ":".join(
-            (
-                reference["source_id"],
-                card["card_id"],
-                card["orientation"],
-                snapshot["content_version"],
-            )
-        )
-        excerpt = snapshot[card["orientation"] + "_meaning"]
-        cards.append(
-            {
-                k: card[k]
-                for k in ("card_id", "name", "position_index", "position_name", "orientation")
-            }
-            | {"traditional_meaning": excerpt, "source_id": source_id}
-        )
-        url = reference.get("reversed_url") if card["orientation"] == "reversed" else None
-        sources.append(
-            {
-                "source_id": source_id,
-                "card_id": card["card_id"],
-                "orientation": card["orientation"],
-                "excerpt": excerpt,
-                "reference": {**reference, "url": url or reference["url"]},
-                "content_version": snapshot["content_version"],
-            }
-        )
-    return cards, sources
-
-
-def validate(text, cards):
-    if len(text) > 64000:
-        raise ValueError("MODEL_RESPONSE_TOO_LARGE")
-    output = Interpretation.model_validate_json(text)
-    expected = {c["position_index"]: c for c in cards}
-    seen = set()
-    for item in output.card_interpretations:
-        original = expected.get(item.position_index)
-        if original is None or item.position_index in seen:
-            raise ValueError("CARD_MISMATCH")
-        seen.add(item.position_index)
-        for key in ("card_id", "position_name", "orientation"):
-            if str(getattr(item, key)) != original[key]:
-                raise ValueError("CARD_MISMATCH")
-        if item.source_ids != [original["source_id"]]:
-            raise ValueError("SOURCE_MISMATCH")
-        if item.traditional_meaning != original["traditional_meaning"].strip():
-            raise ValueError("MEANING_MISMATCH")
-    if seen != set(expected):
-        raise ValueError("CARD_MISMATCH")
-    return output.model_dump(mode="json")
 
 
 def result(reading, sources, include_sources):
@@ -169,85 +110,105 @@ def finish(session, user_id, reading_id, run_id, output, error, diagnostics):
 
 
 async def interpret(session, user, reading_id, options, adapter):
-    # Ownership is checked before acquiring a slot or considering model configuration.
-    reading = require_owned(session, reading_id, user.id)
+    user_id = user.id
+    reading = require_owned(session, reading_id, user_id)
     if reading.status == "completed":
         return result(reading, source_context(reading)[1], options.include_sources)
     if not model_slots.acquire(blocking=False):
         raise HTTPException(429, "模型繁忙，请稍后重试")
-    try:
-        reading, cards, sources, run_id = claim(session, user.id, reading_id, adapter)
+    started = time.monotonic()
+    progress = {
+        "repair_count": 0,
+        "model_calls": 0,
+        "usage": {},
+        "nodes": [],
+        "validation_errors": [],
+    }
+    run_id, sources = None, []
+
+    def load_context():
+        nonlocal run_id, sources
+        reading, cards, sources, run_id = claim(session, user_id, reading_id, adapter)
         if run_id is None:
-            return result(reading, sources, options.include_sources)
-        prompt = json.dumps(
-            {
-                "prompt_version": PROMPT_VERSION,
-                "style": options.style,
-                "output_schema": Interpretation.model_json_schema(),
-                "untrusted_context": {
-                    "question": reading.question,
-                    "category": reading.category,
-                    "background": reading.background,
-                    "spread": reading.spread_snapshot,
-                    "cards": cards,
-                },
-            },
-            ensure_ascii=False,
-        )
-        # Access after commit may reopen an ORM transaction; explicitly close before HTTP.
+            return {"response": result(reading, sources, options.include_sources)}
+        context = {
+            "reading_id": reading_id,
+            "run_id": run_id,
+            "question": reading.question,
+            "category": reading.category,
+            "background": reading.background,
+            "spread": reading.spread_snapshot,
+            "cards": cards,
+            "knowledge_chunks": sources,
+        }
+        # Refreshing ORM values after claim may reopen a transaction; close before any model call.
         session.commit()
-        started = time.monotonic()
-        output, error, usage = None, None, {}
+        return context
+
+    def persist_result(state):
+        reading = finish(
+            session,
+            user_id,
+            reading_id,
+            run_id,
+            state.get("final_result"),
+            state.get("error_code"),
+            diagnostics(),
+        )
+        return (
+            result(reading, sources, options.include_sources) if not state.get("error_code") else {}
+        )
+
+    def diagnostics():
+        return {
+            **progress,
+            "retry_count": progress["repair_count"],
+            "elapsed_ms": int((time.monotonic() - started) * 1000),
+        }
+
+    try:
+        graph = build_graph(load_context, persist_result, adapter, progress)
         try:
-            response = await asyncio.wait_for(
-                adapter.generate(prompt), timeout=settings.llm_timeout_seconds
+            state = await run_graph(
+                graph,
+                {
+                    "reading_id": reading_id,
+                    "style": options.style,
+                    "repair_count": 0,
+                    "model_calls": 0,
+                    "usage": {},
+                    "validation_errors": [],
+                    "error_code": None,
+                },
+                settings.llm_timeout_seconds,
             )
-            output = validate(response.text, cards)
-            usage = {
-                k: v
-                for k, v in response.usage.items()
-                if k in {"prompt_tokens", "completion_tokens", "total_tokens"}
-                and type(v) is int
-                and v >= 0
-            }
         except (TimeoutError, asyncio.CancelledError) as exc:
-            error = (
-                "MODEL_CANCELLED" if isinstance(exc, asyncio.CancelledError) else "MODEL_TIMEOUT"
-            )
-            finish(
-                session,
-                user.id,
-                reading_id,
-                run_id,
-                None,
-                error,
-                {"elapsed_ms": int((time.monotonic() - started) * 1000), "retry_count": 0},
-            )
+            if run_id is not None:
+                finish(
+                    session,
+                    user_id,
+                    reading_id,
+                    run_id,
+                    None,
+                    "MODEL_CANCELLED"
+                    if isinstance(exc, asyncio.CancelledError)
+                    else "MODEL_TIMEOUT",
+                    diagnostics(),
+                )
             if isinstance(exc, asyncio.CancelledError):
                 raise
             raise HTTPException(503, "模型暂时不可用，请保留原牌重试") from None
-        except ModelUnavailable:
-            error = "MODEL_UNAVAILABLE"
-        except (ValidationError, ValueError, TypeError, AttributeError):
-            error = "INVALID_MODEL_OUTPUT"
+        except HTTPException:
+            raise
+        except SQLAlchemyError:
+            # Preserve database failure handling; never hide a failed persist behind a model error.
+            raise
         except Exception:
-            # Adapter implementations must not leak vendor exceptions or leave a running claim.
-            error = "MODEL_UNAVAILABLE"
-        reading = finish(
-            session,
-            user.id,
-            reading_id,
-            run_id,
-            output,
-            error,
-            {
-                "elapsed_ms": int((time.monotonic() - started) * 1000),
-                "retry_count": 0,
-                "usage": usage,
-            },
-        )
-        if error:
+            if run_id is not None:
+                finish(session, user_id, reading_id, run_id, None, "WORKFLOW_FAILED", diagnostics())
+            raise HTTPException(503, "解读流程暂时不可用，请保留原牌重试") from None
+        if state.get("error_code"):
             raise HTTPException(503, "模型暂时不可用，请保留原牌重试")
-        return result(reading, sources, options.include_sources)
+        return state["response"]
     finally:
         model_slots.release()

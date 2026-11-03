@@ -113,7 +113,7 @@ def test_success_cached_and_snapshot_only(setup, db_engine):
     assert detail["interpretation"] == body["interpretation"]
     with Session(db_engine) as session:
         run = session.scalar(select(AgentRun))
-        assert run.status == "completed" and run.prompt_version == "basic-interpretation-v1"
+        assert run.status == "completed" and run.prompt_version == "langgraph-interpretation-v1"
         assert run.diagnostics["usage"] == {"total_tokens": 123}
         assert "background" not in run.diagnostics
 
@@ -181,6 +181,8 @@ def test_failure_retry_never_redraws(setup, db_engine, failure):
     assert response.status_code == 503, response.text
     assert response.json()["error"]["code"] == "MODEL_UNAVAILABLE"
     assert "secret" not in response.text
+    calls = 1 if failure in {"timeout", "provider", "unexpected"} else 2
+    assert len(model.prompts) == calls
     failed = client.get("/api/v1/readings/" + reading["id"], headers=headers).json()
     assert failed["status"] == "failed" and failed["interpretation"] is None
     for key in ("cards", "spread", "draw_metadata"):
@@ -196,12 +198,15 @@ def test_failure_retry_never_redraws(setup, db_engine, failure):
         before = [(r.card_id, r.orientation, r.position_index, r.card_snapshot) for r in rows]
         run = session.scalar(select(AgentRun))
         assert run.status == "failed" and "secret" not in json.dumps(run.diagnostics)
+        assert run.diagnostics["model_calls"] == calls
+        assert run.diagnostics["repair_count"] == calls - 1
     model.behavior = None
     success = interpret(client, headers, reading)
     assert success.status_code == 200, success.text
+    assert len(model.prompts) == calls + 1
     assert (
         json.loads(model.prompts[0])["untrusted_context"]
-        == json.loads(model.prompts[1])["untrusted_context"]
+        == json.loads(model.prompts[-1])["untrusted_context"]
     )
     with Session(db_engine) as session:
         after = list(
