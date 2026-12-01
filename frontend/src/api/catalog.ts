@@ -1,4 +1,3 @@
-import { authHeaders } from "./private";
 export type CardSummary = {
   id: string;
   slug: string;
@@ -57,8 +56,9 @@ export class ApiError extends Error {}
 export async function fetchJson<T>(
   url: string,
   signal: AbortSignal,
+  headers?: Record<string, string>,
 ): Promise<T> {
-  const response = await fetch(url, { signal, headers: authHeaders() });
+  const response = await fetch(url, { signal, headers });
   if (!response.ok) {
     const body = await response.json().catch(() => null);
     throw new ApiError(body?.error?.message ?? "加载失败，请稍后重试。");

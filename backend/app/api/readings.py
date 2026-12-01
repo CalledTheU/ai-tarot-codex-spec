@@ -8,7 +8,7 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, Header, Response
 from sqlalchemy.orm import Session
 
-from app.api.auth import current_user
+from app.api.visitors import current_visitor
 from app.database import get_session
 from app.llm import ModelAdapter, get_model
 from app.schemas import CreateReading, InterpretRequest, InterpretView, ReadingView
@@ -25,7 +25,7 @@ def create(
     idempotency_key: Annotated[
         str, Header(min_length=1, max_length=128, pattern=r"^[A-Za-z0-9_-]+$")
     ],
-    user=Depends(current_user),
+    user=Depends(current_visitor),
     session: Session = Depends(get_session),
 ):
     response.headers["Cache-Control"] = "no-store"
@@ -36,7 +36,7 @@ def create(
 def detail(
     reading_id: UUID,
     response: Response,
-    user=Depends(current_user),
+    user=Depends(current_visitor),
     session: Session = Depends(get_session),
 ):
     response.headers["Cache-Control"] = "no-store"
@@ -48,7 +48,7 @@ async def interpretation(
     reading_id: UUID,
     data: InterpretRequest,
     response: Response,
-    user=Depends(current_user),
+    user=Depends(current_visitor),
     session: Session = Depends(get_session),
     model: ModelAdapter = Depends(get_model),
 ):

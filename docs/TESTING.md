@@ -1,5 +1,107 @@
 # 测试规格
 
+## 抽牌结果页
+
+前端 `npm run lint`、`npm test`（16 项）和 `npm run build` 通过。桌面 Edge 与 Playwright 联调验证五张牌面实际加载、逆位旋转 180 度、牌义展开及刷新恢复。联调使用临时 SQLite。
+
+## 中文牌库与免登录体验（2026-12-01）
+
+全量回归使用 `python -m pytest -q --tb=short`。临时 PostgreSQL 17.8 加 pgvector 0.8.1 共 **155 passed**，默认临时 SQLite 共 **153 passed、2 skipped**，跳过 PostgreSQL 行锁测试。覆盖访客发证、凭证哈希及过期、不同访客隔离、旧端点及旧凭证失效、抽牌幂等、解读重试沿用原牌。后端 Ruff format/check 和 pip check 通过。
+
+前端 `npm run lint`、`npm test` 和 `npm run build` 通过，**16 passed**。核对 78 张牌图与历史 HTML 卡名、清单哈希及构建产物逐一对应，78 张牌都有两段中文释义。Edge 和 Playwright 实际联调验证牌图加载、默认中文及展开原文、390px 宽无横向溢出、首次免登录抽牌、同标签页刷新恢复、第二访客 404，以及旧注册和登录端点返回 404。同次联调使用独立临时 SQLite，无真实模型调用。
+
+以下带日期的旧测试记录包含当时的账号流程，用于追溯。
+
+## Phase 6 真实生成复测与 AI 辅助评阅（2026-11-14）
+
+在保留首次全量 `data/evaluation_generation_report.json` 不变的前提下，使用真实 `deepseek-flash` 仅复测原失败六条。`evaluation_generation_retry_20261114.json` 记录 rag-12、rag-29 成功，rag-02、rag-16、rag-23、rag-30 仍为 `MODEL_UNAVAILABLE`；`evaluation_generation_retry_diagnostic_20261114.json` 记录剩余四条全部成功。两份报告均有对应 `.zh.md` 离线中文阅读版。首次全量与两轮定向复测共 40 次评估请求，30 次成功、10 次失败；30 条均至少有一份成功输出，**不能表述为单次全量 30/30 通过**。
+
+对 rag-02 的独立原始 HTTP 诊断曾返回 200、`finish_reason=stop`，说明该用例并非确定性失败。旧报告没有原始 HTTP 状态、结束原因或响应正文元数据，无法判断历史失败究竟是暂时性供应商故障、截断或其他适配错误。图工作流现仅对白名单 `MODEL_UNAVAILABLE`、`MODEL_NOT_CONFIGURED`、`MODEL_RESPONSE_TOO_LARGE`、`MODEL_INCOMPLETE` 保留具体安全错误码，未知异常仍统一为 `MODEL_UNAVAILABLE`；新增对应 mock 测试。诊断增强后的四条复测全部成功，因此没有捕获到新的失败原因，不能声称故障已修复。
+
+六条复测成功输出均离线重新通过 Pydantic Schema、牌位、方向、来源 ID 与原文校验。逐方向 `expected_excerpt_sha256` 和正逆位联合 `reference.excerpt_sha256` 分别核对通过；两者不是同一口径。30 条最新成功输出的 AI 辅助评阅为 **21 条可用、9 条需谨慎、平均分 4.30/5**，详见 `docs/EVALUATION_REVIEW_ZH.md`。主要风险为现代解释超出短摘录的语义支持，尤其 rag-20 缺少必要正位上下文。AI 评分没有写入 `human_quality_score`，人工审核数仍为 0，事实臆造没有量化分数。
+
+真实复测命令在 backend 目录、已从根目录 `.env` 显式加载进程环境且设置 `RAG_ENABLED=true` 后执行；脚本本身不读取 `.env`，每个输出均必须是不存在的新文件：
+
+```powershell
+.venv/Scripts/python -m app.scripts.evaluate_generation --case-id rag-02 --case-id rag-12 --case-id rag-16 --case-id rag-23 --case-id rag-29 --case-id rag-30 --output ../data/evaluation_generation_retry_20261114.json
+.venv/Scripts/python -m app.scripts.evaluate_generation --case-id rag-02 --case-id rag-16 --case-id rag-23 --case-id rag-30 --output ../data/evaluation_generation_retry_diagnostic_20261114.json
+.venv/Scripts/python -m app.scripts.evaluate_generation --render-report ../data/evaluation_generation_retry_20261114.json --output ../data/evaluation_generation_retry_20261114.zh.md
+.venv/Scripts/python -m app.scripts.evaluate_generation --render-report ../data/evaluation_generation_retry_diagnostic_20261114.json --output ../data/evaluation_generation_retry_diagnostic_20261114.zh.md
+```
+
+本次实际回归：图工作流与生成评估相关测试 **26 passed**；默认 SQLite 全量 **154 passed, 2 skipped**，仅两项 PostgreSQL 行锁测试跳过；前端 **15 passed**，lint/typecheck/build 通过；后端 Ruff format/check、`git diff --check` 通过。既有 Starlette/AnyIO 弃用警告仍存在。本轮没有重跑 PostgreSQL；2026-11-13 的 **155 passed** 保留为前次真实 PostgreSQL 记录。
+
+本轮初次 `pip check` 实际报告 SQLAlchemy 的 `greenlet` 未安装，不能沿用此前通过结论。已在虚拟环境安装并在 `requirements.lock` 锁定 `greenlet==3.2.4`，最终 `pip check` 输出 `No broken requirements found.`。
+
+未运行：真实 Embedding、浏览器联调、部署恢复和新的单次 30 条全量生成。未进行真人内容评分，未把 AI 辅助评阅标记为人工验收。按 AI 自主开发的工程目标可接续 Phase 7，但 Phase 6 仍不标记为全面质量验收通过。
+
+## Phase 6 评估工具接续（2026-11-13）
+
+保留 CodeBuddy 的两个原始生成报告；本次没有调用外部生成模型或向量服务。完整报告元数据记载 deepseek-flash、30 条、24 成功、6 条 MODEL_UNAVAILABLE、两次修复、32 次调用。失败条目为 rag-02、rag-12、rag-16、rag-23、rag-29、rag-30。原报告未保存完整输入/请求配置，不能仅凭错误码确认失败根因或重现远程运行。本次将 24 份成功输出与当前固定用例重新做 Schema、牌位/方向、来源 ID 与摘录校验，全部通过；这是离线输出复核，不是新的模型测试，也不是内容质量验收。
+
+本次补齐生成评估工具：调用模型前检查完整评估集与牌库来源；记录输入快照、用例/系统提示哈希与超时/输出设置；核对生成和修复后原牌快照；用合成用户与临时数据库隔离；原子发布报告且拒绝覆盖旧证据；离线输出中文 Markdown，并使用安全围栏展示不可信模型文字。输入用例审核计数与生成结果人工审核分开，未评分项保持空值。旧报告字段沿用兼容名称，但 schema/citation/position 三项比例都表示全部自动校验后的端到端成功率，不是独立能力评分。
+
+新增评估测试共 **11 passed**，覆盖真实业务流水线配 mock、单次修复失败、来源篡改预检、非法输入/选择、报告防覆盖、中文转换保留失败和不可信文字、输入审核不冒充答案审核。全量默认 SQLite **153 passed, 2 skipped**（PostgreSQL 行锁测试）；前端 `npm run lint`、`npm test`、`npm run build` 通过，**15 passed**，lint 和 build 均包含 TypeScript 检查。后端 Ruff format/check、pip check 通过。既有 Starlette/AnyIO 弃用警告仍存在。
+
+命令在 backend 执行：
+
+```powershell
+.venv/Scripts/python -m pytest tests/test_generation_evaluation.py -q --tb=short
+.venv/Scripts/python -m pytest -q --tb=short
+.venv/Scripts/python -m ruff format --check .
+.venv/Scripts/python -m ruff check .
+.venv/Scripts/python -m pip check
+.venv/Scripts/python -m app.scripts.evaluate_generation --render-report ../data/evaluation_generation_report.json
+```
+
+最后一条已生成 `data/evaluation_generation_report.zh.md`，再次转换须传新的 `--output`。真实生成所需环境配置见 README，脚本不会加载 `.env`。下一次可显式选择上述失败 ID，保留原报告和完整分母，不得把部分复测当成 30 条全量通过。
+
+PostgreSQL 首轮全量为 **154 passed, 1 failed**：图工作流测试使用普通词 secret 识别草稿泄露，随机合法牌义中的 “secret service” 触发误报。已改为仅注入模型草稿的专用 canary，并对修复提示和诊断检查该标记；保留原上下文完全相等的断言。
+
+修正后全量 PostgreSQL **155 passed**；SQLite 图工作流与生成评估复跑 **25 passed**。数据库使用本次新建的 `tarot-phase6-review-20261113` 临时容器，镜像 `pgvector/pgvector:0.8.1-pg17`，实际 PostgreSQL 17.8 / vector 0.8.1；只绑定 127.0.0.1:13400，无用户数据或挂载卷。设置 `TEST_DATABASE_URL=postgresql+psycopg://tarot_test@127.0.0.1:13400/tarot_test` 后执行同一全量 pytest；测试仍按随机 schema 隔离。验收后停止并自动删除该容器。最终后端 Ruff format/check 和 `git diff --check` 通过。
+
+未验证：真实 Qwen、Embedding 服务、30 条生成人工质量/事实臆造评分、浏览器联调及部署恢复。未自动将任何用例改为已人工审核，也未进入 Phase 7。
+
+## Phase 6 工程验收（2026-11-05）
+
+最终全量结果：真实 PostgreSQL **144 passed**；SQLite **142 passed, 2 skipped**（两项 PostgreSQL 行锁测试）；前端 **15 passed**。锁文件依赖安装与 pip check、后端 Ruff format/check、前端 lint/typecheck/build、git diff --check 通过。测试仍有一项既有 Starlette/AnyIO 弃用警告。本阶段工程与自动化验收完成，30 条用例人工审核和真实模型质量验收未完成，不能宣称 Phase 6 全面验收或 V1.1 已完成。
+
+新增覆盖：0004 迁移往返/模型一致性/旧数据保留；知识库首次导入一个文档和 156 个切片、重复导入零写入、不覆盖已有资料、级联删除；所有 78 张牌的双方向检索、来源版本/哈希/摘录匹配、空索引退回原快照、空过滤不全库检索、top_k、上下文上限、伪造/错方向引用拒绝、篡改片段拒绝；Embedding HTTP 合约、维度/非有限值/零向量/布尔值拒绝、供应商故障、密钥 repr 隐藏、配置完整性、重建指纹隔离、向量批次失败不部分写入；真实 pgvector 余弦查询；检索故障跳过生成、引用随结果保存、删除知识库后缓存与刷新仍恢复同一来源。既有认证、所有权、失败修复与不重抽牌测试继续通过。
+
+命令（backend 目录，复用本地 Python 3.11.9 虚拟环境）：
+
+```powershell
+.venv/Scripts/python -m pip install -r requirements.lock
+.venv/Scripts/python -m pip check
+.venv/Scripts/python -m ruff format --check .
+.venv/Scripts/python -m ruff check .
+.venv/Scripts/python -m pytest -q --tb=short
+$env:TEST_DATABASE_URL='postgresql+psycopg://tarot_test@127.0.0.1:13400/tarot_test'
+.venv/Scripts/python -m pytest -q --tb=short
+Remove-Item Env:TEST_DATABASE_URL
+```
+
+真实实例为本次新建、无用户数据和已有卷的 `pgvector/pgvector:0.8.1-pg17` 临时容器，实际 PostgreSQL **17.8**、vector 扩展 **0.8.1**；镜像摘要见 DEPLOYMENT.md。只绑定本机 13400，trust 仅用于隔离测试。测试使用随机 schema；为访问 vector，search_path 加入 public，同时显式指定各测试 schema 的 Alembic 版本表并按 schema 检查表。
+
+首次将随机 schema 测试与 public 内的临时 CLI 验证并行时，发现 Alembic 会读取可见的 public 版本表，导致错误跳过迁移及后续表不存在；随后修复版本表绑定和表枚举隔离，在重建的同一专用容器重新运行全部测试通过。受影响数据仅存在于本次临时容器，未访问用户数据库。另修正评估集的 Fortitude/The Last Judgment slug，初次失败未计为通过。
+
+CLI 在该临时实例的 public schema 实际执行：
+
+```powershell
+$env:DATABASE_URL='postgresql+psycopg://tarot_test@127.0.0.1:13400/tarot_test'
+.venv/Scripts/python -m alembic upgrade head
+.venv/Scripts/python -m app.scripts.seed_cards
+.venv/Scripts/python -m app.scripts.ingest_knowledge
+.venv/Scripts/python -m app.scripts.ingest_knowledge
+.venv/Scripts/python -m app.scripts.evaluate_rag
+```
+
+迁移成功，牌库首次 78/4；知识库首次 documents=1/chunks=156、第二次 0/0。最终全量测试后再次运行导入仍为 0/0，固定评估仍为 cases=30、indexed_recall=1.0、orientation_errors=0（该次 elapsed_ms=155）。这是按固定原牌与方向的结构召回；未测语义相关性提升。human_reviewed=0，model_schema_rate/model_citation_rate/hallucination_score/human_quality_score 均为 null。期望来源 ID 与摘录哈希固定在 JSONL，不能由测试结果冒充人工审核。
+
+frontend 目录实际运行 `npm run lint`、`npm run typecheck`、`npm test`、`npm run build`。组件测试验证恢复后引用显示实际保存的来源、版本、许可和检索标记，不显示未引用来源；没有因此调用模型。根目录执行 `git diff --check`。
+
+未运行：真实 Qwen 生成、真实 Embedding 服务、人工来源/质量/事实臆造评分、本阶段浏览器联调、性能/负载与部署恢复。向量适配器用 HTTP mock 测试，向量数据库查询在真实 pgvector 执行；不是实际向量模型质量验收。当前仅 156 段历史英文资料，全文使用 english，不宣称中文语义效果。原 scripts/build_catalog.py 未改，Phase 5 已记录的脚本格式问题不在本阶段修复。
+
 ## Phase 5 验收（2026-11-03）
 
 真实 PostgreSQL 17.6 全量后端 **120 passed**；默认临时 SQLite **118 passed, 2 skipped**，跳过的两项为 PostgreSQL 行锁并发测试。前端代码未改，回归 **15 passed**。后端目录 Ruff format/check、依赖安装与 pip check，以及前端 lint/typecheck/build 均通过。最终扩大格式检查至 `../scripts` 时，未修改的 `scripts/build_catalog.py` 被报告需要格式化，此项未通过，未在本阶段修改该脚本；扩大范围的 lint 通过。仍有一项既有 Starlette/AnyIO 弃用警告。
@@ -139,7 +241,7 @@ Remove-Item Env:TEST_DATABASE_URL
 - 认证过期行为。
 
 ## E2E
-1. 注册/登录。
+1. 首次抽牌自动建立访客会话。
 2. 选择牌阵并提交问题。
 3. 后端创建 Reading。
 4. 展示正确牌数和牌位。
@@ -147,7 +249,7 @@ Remove-Item Env:TEST_DATABASE_URL
 6. 追问。
 7. 刷新后恢复记录。
 8. 删除记录。
-9. 验证其他用户不能访问该记录。
+9. 验证其他访客不能访问该记录。
 
 ## 质量门槛
 - 核心规则和权限测试必须通过。

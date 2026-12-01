@@ -52,8 +52,8 @@ def test_model_configuration_is_optional(monkeypatch):
 @pytest.mark.parametrize(
     "field",
     [
-        "access_token_expire_minutes",
-        "auth_requests_per_minute",
+        "visitor_session_minutes",
+        "visitor_sessions_per_minute",
         "readings_per_minute",
         "model_requests_per_minute",
         "model_max_concurrency",
@@ -62,8 +62,3 @@ def test_model_configuration_is_optional(monkeypatch):
 def test_security_limits_must_be_positive(field):
     with pytest.raises(ValueError):
         Settings(**{field: 0})
-
-
-def test_unsupported_auth_mode_is_rejected():
-    with pytest.raises(ValueError):
-        Settings(auth_mode="cookie")

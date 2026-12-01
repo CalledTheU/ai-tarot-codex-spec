@@ -1,4 +1,5 @@
 import { useRef, useState, type FormEvent } from "react";
+import { ApiError } from "../api/catalog";
 import { request, type Interpretation, type Reading } from "../api/private";
 
 function InterpretationText({
@@ -19,28 +20,56 @@ function InterpretationText({
           <h3>
             {c.position_name}（{c.orientation === "upright" ? "正位" : "逆位"}）
           </h3>
-          <h4>历史牌义摘录（英文原文）</h4>
-          <p>{c.traditional_meaning}</p>
-          <h4>结合背景的 AI 解释</h4>
+          <h4>结合背景的解释</h4>
           <p>{c.contextual_interpretation}</p>
-          {reading.cards
-            .filter((card) => card.position_index === c.position_index)
-            .map((card) => (
-              <p key={card.card_id}>
-                <a
-                  href={
-                    (card.orientation === "reversed" &&
-                      card.card_snapshot.source_reference.reversed_url) ||
-                    card.card_snapshot.source_reference.url
-                  }
-                  target="_blank"
-                  rel="noreferrer"
-                >
-                  {card.card_snapshot.source_reference.title}
-                </a>
-                {" · "}历史摘录版本 {card.card_snapshot.content_version}
-              </p>
-            ))}
+          <details>
+            <summary>查看历史牌义摘录（英文）</summary>
+            <p lang="en">{c.traditional_meaning}</p>
+          </details>
+          {reading.sources?.length
+            ? reading.sources
+                .filter((source) => c.source_ids.includes(source.source_id))
+                .map((source) => (
+                  <aside key={source.source_id} aria-label="本次解读来源">
+                    <a
+                      href={source.reference.url}
+                      target="_blank"
+                      rel="noreferrer"
+                    >
+                      查看历史资料
+                    </a>
+                    <p>
+                      {source.chunk_id ? "已检索知识切片" : "创建时的历史牌义"}
+                    </p>
+                    <details>
+                      <summary>来源信息</summary>
+                      <p lang="en">
+                        {source.reference.title} · {source.reference.locator}
+                      </p>
+                      <p lang="en">{source.reference.license}</p>
+                      <p>
+                        版本 {source.content_version} · 编号 {source.source_id}
+                      </p>
+                    </details>
+                  </aside>
+                ))
+            : reading.cards
+                .filter((card) => card.position_index === c.position_index)
+                .map((card) => (
+                  <p key={card.card_id}>
+                    <a
+                      href={
+                        (card.orientation === "reversed" &&
+                          card.card_snapshot.source_reference.reversed_url) ||
+                        card.card_snapshot.source_reference.url
+                      }
+                      target="_blank"
+                      rel="noreferrer"
+                    >
+                      查看创建时的历史资料
+                    </a>
+                  </p>
+                ))}
         </section>
       ))}
       <h3>综合解读</h3>
@@ -98,7 +127,9 @@ export default function InterpretationPanel({
       refresh();
     } catch (error) {
       setMessage(
-        error instanceof Error ? error.message : "解读失败，请保留原牌重试",
+        error instanceof ApiError
+          ? error.message
+          : "解读失败，请检查网络后重试",
       );
     } finally {
       sending.current = false;
@@ -112,9 +143,12 @@ export default function InterpretationPanel({
   return (
     <section>
       <h2>生成解读</h2>
-      <p>
-        解读会将本记录的问题、背景和牌面发送至管理员配置的模型服务；若配置为外部服务，资料会离开本机。不要提交敏感个人资料。
-      </p>
+      <details className="interpretation-privacy">
+        <summary>模型如何处理资料</summary>
+        <p>
+          解读会将问题、背景和牌面发送至配置的模型服务。若使用外部服务，资料会离开本机，请勿提交敏感信息。启用向量检索时，问题也会发送至向量服务。
+        </p>
+      </details>
       {reading.status === "failed" && (
         <p role="status">上次解读失败，原抽牌结果已保留。</p>
       )}
@@ -137,7 +171,7 @@ export default function InterpretationPanel({
         </label>
         <label className="consent">
           <input type="checkbox" required />
-          我已了解模型处理范围，同意发送本次记录生成解读
+          同意将本次记录发送至模型服务
         </label>
         <button disabled={busy}>
           {busy
@@ -149,7 +183,6 @@ export default function InterpretationPanel({
                 : "生成 AI 解读"}
         </button>
       </form>
-      <p>生成失败不会重新抽牌。已成功的解读会被复用。</p>
     </section>
   );
 }

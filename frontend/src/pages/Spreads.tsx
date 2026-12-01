@@ -66,7 +66,7 @@ export function Spreads() {
     <>
       <header className="page-heading">
         <h1>选择一个观察角度</h1>
-        <p>牌阵帮助你整理问题。了解牌位后，可以登录并创建一次抽牌。</p>
+        <p>牌阵帮助你整理问题。了解牌位后就可以开始抽牌。</p>
       </header>
       {state.data.length === 0 ? (
         <p className="notice">暂无可用牌阵。</p>

@@ -36,6 +36,7 @@ def view(reading):
         "cards": reading.cards_snapshot,
         "draw_metadata": reading.draw_metadata,
         "interpretation": reading.interpretation,
+        "sources": reading.interpretation_sources or [],
         "created_at": reading.created_at,
     }
 

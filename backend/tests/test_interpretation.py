@@ -16,9 +16,9 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import select
 from sqlalchemy.orm import Session
-from test_auth_draw import account, draw
+from test_auth_draw import draw, visitor
 
-from app.api.auth import _attempts
+from app.api.visitors import _attempts
 from app.config import Settings
 from app.database import get_session
 from app.llm import ModelResult, ModelUnavailable, OpenAICompatibleAdapter, get_model
@@ -85,7 +85,7 @@ def setup(database_app, db_engine):
     database_app.dependency_overrides[get_session] = sessions
     database_app.dependency_overrides[get_model] = lambda: model
     with TestClient(database_app) as client:
-        headers = account(client)
+        headers = visitor(client)
         reading = draw(client, headers, spread_id="three-card-past-present-future").json()
         yield client, headers, reading, model
     database_app.dependency_overrides.pop(get_model, None)
@@ -113,7 +113,7 @@ def test_success_cached_and_snapshot_only(setup, db_engine):
     assert detail["interpretation"] == body["interpretation"]
     with Session(db_engine) as session:
         run = session.scalar(select(AgentRun))
-        assert run.status == "completed" and run.prompt_version == "langgraph-interpretation-v1"
+        assert run.status == "completed" and run.prompt_version == "rag-interpretation-v1"
         assert run.diagnostics["usage"] == {"total_tokens": 123}
         assert "background" not in run.diagnostics
 
@@ -225,7 +225,7 @@ def test_failure_retry_never_redraws(setup, db_engine, failure):
 
 def test_interpret_authorization_and_overrides(setup):
     client, headers, reading, model = setup
-    other = account(client, "other@example.test")
+    other = visitor(client)
     assert interpret(client, {}, reading).status_code == 401
     assert interpret(client, other, reading).status_code == 404
     for override in ({"cards": []}, {"user_id": str(uuid4())}, {"style": "invalid"}):

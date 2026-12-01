@@ -16,7 +16,12 @@ if context.is_offline_mode():
     with context.begin_transaction():
         context.run_migrations()
 elif config.attributes.get("connection") is not None:
-    context.configure(connection=config.attributes["connection"], target_metadata=target_metadata)
+    connection = config.attributes["connection"]
+    context.configure(
+        connection=connection,
+        target_metadata=target_metadata,
+        version_table_schema=connection.dialect.default_schema_name,
+    )
     with context.begin_transaction():
         context.run_migrations()
 else:

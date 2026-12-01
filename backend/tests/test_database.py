@@ -44,15 +44,16 @@ def test_catalog_matches_source_snapshot():
 
 def test_migration_roundtrip_and_model_agreement(db_engine):
     expected = set(Base.metadata.tables)
-    assert set(inspect(db_engine).get_table_names()) == expected | {"alembic_version"}
+    schema = db_engine.dialect.default_schema_name
+    assert set(inspect(db_engine).get_table_names(schema=schema)) == expected | {"alembic_version"}
     migrate(db_engine)
     with db_engine.connect() as connection:
         context = MigrationContext.configure(connection, opts={"compare_type": True})
         assert compare_metadata(context, Base.metadata) == []
     migrate(db_engine, "downgrade", "base")
-    assert set(inspect(db_engine).get_table_names()) == {"alembic_version"}
+    assert set(inspect(db_engine).get_table_names(schema=schema)) == {"alembic_version"}
     migrate(db_engine)
-    assert set(inspect(db_engine).get_table_names()) == expected | {"alembic_version"}
+    assert set(inspect(db_engine).get_table_names(schema=schema)) == expected | {"alembic_version"}
 
 
 def test_postgresql_migration_sql():

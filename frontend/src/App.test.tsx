@@ -12,6 +12,8 @@ import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import cardsData from "../../backend/app/data/cards.json";
 import spreadsData from "../../backend/app/data/spreads.json";
 import App from "./App";
+import artSources from "../card-art-sources.json";
+import cardMeanings from "./card-meanings.zh.json";
 
 const fetchMock = vi.fn();
 const card = cardsData[0];
@@ -41,7 +43,8 @@ test("home links to the working catalog and identifies future features", async (
   expect(
     screen.getByRole("link", { name: "走进牌库" }).getAttribute("href"),
   ).toBe("#/cards");
-  expect(screen.getByText(/登录后可创建并保存抽牌记录/)).toBeTruthy();
+  expect(screen.getByText(/或者直接抽牌/)).toBeTruthy();
+  expect(screen.queryByRole("link", { name: "账户" })).toBeNull();
   await userEvent.click(screen.getByText("跳到正文"));
   expect(document.activeElement?.id).toBe("main-content");
   expect(fetchMock).not.toHaveBeenCalled();
@@ -100,14 +103,39 @@ test("card detail shows both orientations and actual source links", async () => 
   expect(await screen.findByRole("heading", { name: "愚者" })).toBeTruthy();
   expect(screen.getByRole("heading", { name: "正位" })).toBeTruthy();
   expect(screen.getByRole("heading", { name: "逆位" })).toBeTruthy();
-  expect(screen.getByText(card.upright_meaning)).toBeTruthy();
+  expect(
+    screen.getByRole("img", { name: "愚者塔罗牌面" }).getAttribute("src"),
+  ).toBe("/card-art/i_082.jpg");
+  expect(screen.getByText(cardMeanings["the-fool"][0])).toBeTruthy();
+  expect(screen.getByText(cardMeanings["the-fool"][1])).toBeTruthy();
+  const original = screen.getByText(card.upright_meaning).closest("details");
+  expect(original?.open).toBe(false);
+  await userEvent.click(screen.getByText("展开英文历史摘录与书目信息"));
+  expect(original?.open).toBe(true);
   expect(screen.getByText(card.reversed_meaning)).toBeTruthy();
-  expect(screen.getByText(/历史文献摘录（英文）/)).toBeTruthy();
   expect(
     screen
       .getByRole("link", { name: "查阅原文（新窗口）" })
       .getAttribute("href"),
   ).toBe(card.source_reference.url);
+});
+
+test("all 78 catalog cards map to unique artwork and two Chinese meanings", () => {
+  const slugs = cardsData.map(({ slug }) => slug).sort();
+  expect(Object.keys(cardMeanings).sort()).toEqual(slugs);
+  expect(Object.keys(artSources).sort()).toEqual(slugs);
+  expect(new Set(Object.values(artSources).map(({ file }) => file)).size).toBe(
+    78,
+  );
+  for (const slug of Object.keys(artSources)) {
+    const meanings = cardMeanings[slug as keyof typeof cardMeanings];
+    expect(meanings).toHaveLength(2);
+    expect(
+      meanings.every(
+        (text) => /\p{Script=Han}/u.test(text) && !text.includes("\ufffd"),
+      ),
+    ).toBe(true);
+  }
 });
 
 test("missing card displays the server error", async () => {

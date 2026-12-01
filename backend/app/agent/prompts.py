@@ -6,7 +6,7 @@ import json
 
 from app.schemas import Interpretation
 
-PROMPT_VERSION = "langgraph-interpretation-v1"
+PROMPT_VERSION = "rag-interpretation-v1"
 
 
 def build_prompt(state, *, repair=False):
@@ -20,6 +20,7 @@ def build_prompt(state, *, repair=False):
             "background": state["background"],
             "spread": state["spread"],
             "cards": state["cards"],
+            "knowledge_chunks": state["knowledge_chunks"],
         },
     }
     if repair:

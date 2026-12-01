@@ -2,12 +2,11 @@
 # Email: WangLei1578@outlook.com
 # Date: 2026-10-30
 
-import re
 from datetime import datetime
 from typing import Annotated, Literal
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
 Category = Literal["love", "relationship", "career", "study", "growth", "other"]
 
@@ -16,29 +15,7 @@ class StrictInput(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
 
 
-class Credentials(StrictInput):
-    email: str = Field(min_length=3, max_length=320)
-    # Passwords retain whitespace; normalization must never change a password.
-    password: Annotated[
-        str, StringConstraints(strip_whitespace=False, min_length=12, max_length=128)
-    ]
-
-    @field_validator("email")
-    @classmethod
-    def email_format(cls, value):
-        value = value.lower()
-        if not re.fullmatch(r"[^\s@]+@[^\s@]+\.[^\s@]+", value):
-            raise ValueError("Invalid email")
-        return value
-
-
-class UserView(BaseModel):
-    model_config = ConfigDict(from_attributes=True)
-    id: UUID
-    email: str
-
-
-class LoginView(BaseModel):
+class VisitorSessionView(BaseModel):
     access_token: str
     token_type: Literal["bearer"] = "bearer"
     expires_in: int
@@ -61,6 +38,7 @@ class ReadingView(BaseModel):
     cards: list[dict]
     draw_metadata: dict | None
     interpretation: dict | None
+    sources: list[dict] = Field(default_factory=list)
     created_at: datetime
 
 

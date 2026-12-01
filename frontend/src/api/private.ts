@@ -1,35 +1,51 @@
 import { ApiError } from "./catalog";
 
-const TOKEN_KEY = "ai-tarot-session";
-export function authHeaders(): Record<string, string> {
+const TOKEN_KEY = "ai-tarot-visitor";
+export function visitorHeaders(): Record<string, string> {
   const token = sessionStorage.getItem(TOKEN_KEY);
   return token ? { Authorization: "Bearer " + token } : {};
 }
-export function saveToken(token: string) {
-  sessionStorage.setItem(TOKEN_KEY, token);
-}
-export function clearToken() {
-  sessionStorage.removeItem(TOKEN_KEY);
+
+let startingSession: Promise<void> | undefined;
+
+async function ensureVisitor() {
+  if (sessionStorage.getItem(TOKEN_KEY)) return;
+  startingSession ??= request<{ access_token: string }>("/visitor-session")
+    .then(({ access_token }) => sessionStorage.setItem(TOKEN_KEY, access_token))
+    .finally(() => {
+      startingSession = undefined;
+    });
+  await startingSession;
 }
 export async function request<T>(
   url: string,
   body?: unknown,
   key?: string,
 ): Promise<T> {
+  if (key) await ensureVisitor();
+  const headers = visitorHeaders();
   const response = await fetch("/api/v1" + url, {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
-      ...authHeaders(),
+      ...headers,
       ...(key ? { "Idempotency-Key": key } : {}),
     },
     body: body === undefined ? undefined : JSON.stringify(body),
   });
   if (!response.ok) {
     const data = await response.json().catch(() => null);
+    if (
+      key &&
+      response.status === 401 &&
+      visitorHeaders().Authorization === headers.Authorization
+    ) {
+      sessionStorage.removeItem(TOKEN_KEY);
+      throw new ApiError("访客会话已过期，请再次点击开始抽牌。");
+    }
     throw new ApiError(data?.error?.message ?? "请求失败，请稍后重试。");
   }
-  return response.status === 204 ? (undefined as T) : response.json();
+  return response.json();
 }
 
 export type Reading = {
@@ -46,6 +62,7 @@ export type Reading = {
     position_name: string;
     orientation: "upright" | "reversed";
     card_snapshot: {
+      slug?: string;
       content_version: string;
       upright_meaning: string;
       reversed_meaning: string;
@@ -57,6 +74,15 @@ export type Reading = {
     };
   }[];
   interpretation: Interpretation | null;
+  sources?: {
+    source_id: string;
+    card_id: string;
+    orientation: "upright" | "reversed";
+    excerpt: string;
+    content_version: string;
+    chunk_id?: string;
+    reference: { url: string; title: string; license: string; locator: string };
+  }[];
 };
 
 export type Interpretation = {

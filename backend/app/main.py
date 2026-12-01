@@ -12,15 +12,15 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 from starlette.exceptions import HTTPException
 
-from app.api.auth import router as auth_router
 from app.api.catalog import router as catalog_router
 from app.api.readings import router as readings_router
+from app.api.visitors import router as visitors_router
 from app.database import get_session
 from app.services.catalog import CatalogNotFound
 
-app = FastAPI(title="AI Tarot API")
+app = FastAPI(title="塔罗随读 API")
 app.include_router(catalog_router)
-app.include_router(auth_router)
+app.include_router(visitors_router)
 app.include_router(readings_router)
 
 
@@ -29,7 +29,7 @@ async def request_id(request: Request, call_next):
     request.state.request_id = str(uuid4())
     response = await call_next(request)
     response.headers["X-Request-ID"] = request.state.request_id
-    if request.url.path.startswith(("/api/v1/auth", "/api/v1/readings")):
+    if request.url.path.startswith(("/api/v1/visitor-session", "/api/v1/readings")):
         response.headers["Cache-Control"] = "no-store"
     return response
 
@@ -62,7 +62,11 @@ async def http_error(request: Request, exc: HTTPException):
         request,
         exc.status_code,
         codes.get(exc.status_code, "HTTP_ERROR"),
-        "服务暂时不可用" if exc.status_code >= 500 else str(exc.detail),
+        "服务暂时不可用"
+        if exc.status_code >= 500
+        else "未找到请求的内容"
+        if exc.status_code == 404 and exc.detail == "Not Found"
+        else str(exc.detail),
         exc.headers,
     )
 

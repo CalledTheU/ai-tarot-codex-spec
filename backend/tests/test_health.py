@@ -66,7 +66,7 @@ def test_health_and_error_contract(database_app):
         assert response.json() == {
             "error": {
                 "code": "NOT_FOUND",
-                "message": "Not Found",
+                "message": "未找到请求的内容",
                 "request_id": response.headers["X-Request-ID"],
             }
         }

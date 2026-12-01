@@ -10,7 +10,8 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import spreads from "../../backend/app/data/spreads.json";
 import cards from "../../backend/app/data/cards.json";
-import { Account, NewReading, ReadingDetail } from "./pages/Reading";
+import { NewReading, ReadingDetail } from "./pages/Reading";
+import { cardCopy } from "./cardContent";
 import InterpretationPanel from "./components/Interpretation";
 import type { Reading } from "./api/private";
 
@@ -45,35 +46,26 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-test("login stores a session and logout revokes it", async () => {
-  fetchMock.mockResolvedValueOnce({
-    ok: false,
-    json: async () => ({ error: { message: "请登录" } }),
-  });
-  render(<Account />);
-  await userEvent.type(
-    await screen.findByLabelText("邮箱"),
-    "owner@example.test",
-  );
-  await userEvent.type(screen.getByLabelText("密码"), "a long password 123");
+test("first draw starts an anonymous session without an account", async () => {
   fetchMock
+    .mockResolvedValueOnce(ok(spreads))
     .mockResolvedValueOnce(ok({ access_token: "test-token" }))
-    .mockResolvedValueOnce(ok({ email: "owner@example.test" }));
-  await userEvent.click(screen.getByRole("button", { name: "登录" }));
-  expect(await screen.findByText("已登录：owner@example.test")).toBeTruthy();
+    .mockResolvedValueOnce(ok(reading));
+  render(<NewReading />);
+  await userEvent.type(await screen.findByLabelText("问题"), reading.question);
+  await userEvent.click(screen.getByRole("button", { name: "创建一次新抽牌" }));
+  await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(3));
+  expect(fetchMock.mock.calls[1][0]).toBe("/api/v1/visitor-session");
+  expect(fetchMock.mock.calls[1][1].body).toBeUndefined();
+  expect(fetchMock.mock.calls[2][0]).toBe("/api/v1/readings");
   expect(fetchMock.mock.calls[2][1].headers.Authorization).toBe(
     "Bearer test-token",
   );
-  fetchMock
-    .mockResolvedValueOnce({ ok: true, status: 204 })
-    .mockResolvedValueOnce({ ok: false, json: async () => null });
-  await userEvent.click(screen.getByRole("button", { name: "退出登录" }));
-  await waitFor(() =>
-    expect(sessionStorage.getItem("ai-tarot-session")).toBeNull(),
-  );
+  expect(sessionStorage.getItem("ai-tarot-visitor")).toBe("test-token");
 });
 
 test("network retry uses the same draw key and disables repeated submission", async () => {
+  sessionStorage.setItem("ai-tarot-visitor", "test-token");
   fetchMock.mockResolvedValueOnce(ok(spreads));
   render(<NewReading />);
   const question = await screen.findByLabelText("问题");
@@ -105,13 +97,41 @@ test("network retry uses the same draw key and disables repeated submission", as
   );
 });
 
-test("saved reading restores orientation and original meaning", async () => {
-  fetchMock.mockResolvedValueOnce(ok(reading));
+test("saved reading shows the correct art and orientation for each position", async () => {
+  const magician = cards.find((card) => card.slug === "the-magician")!;
+  fetchMock.mockResolvedValueOnce(
+    ok({
+      ...reading,
+      cards: [
+        ...reading.cards,
+        {
+          card_id: magician.id,
+          name: magician.name_zh,
+          position_index: 1,
+          position_name: "行动建议",
+          orientation: "upright",
+          card_snapshot: magician,
+        },
+      ],
+    }),
+  );
   render(<ReadingDetail id={reading.id} />);
+  expect(await screen.findByRole("heading", { name: "愚者" })).toBeTruthy();
+  const reversed = screen.getByRole("img", { name: "愚者牌面（逆位）" });
+  expect(reversed.getAttribute("src")).toBe("/card-art/i_082.jpg");
+  expect(reversed.getAttribute("data-orientation")).toBe("reversed");
+  const upright = screen.getByRole("img", { name: "魔术师牌面（正位）" });
+  expect(upright.getAttribute("src")).toBe("/card-art/i_042.jpg");
+  expect(upright.getAttribute("data-orientation")).toBe("upright");
+  expect(screen.getByText("当前主题")).toBeTruthy();
+  const meaning = screen.getByText(cardCopy(cards[0].slug, "reversed")!);
+  expect(meaning.closest("details")?.open).toBe(false);
+  await userEvent.click(screen.getAllByText("查看牌义")[0]);
+  expect(meaning.closest("details")?.open).toBe(true);
+  expect(screen.getByText(cardCopy(cards[0].slug, "reversed")!)).toBeTruthy();
   expect(
-    await screen.findByRole("heading", { name: "当前主题 · 愚者（逆位）" }),
-  ).toBeTruthy();
-  expect(screen.getByText(cards[0].reversed_meaning)).toBeTruthy();
+    screen.getByText(cards[0].reversed_meaning).closest("details")?.open,
+  ).toBe(false);
 });
 
 test("AI failure retries interpretation on the saved reading without drawing", async () => {
@@ -167,13 +187,53 @@ test("completed reading shows all sections and does not call the model", () => {
   };
   render(
     <InterpretationPanel
-      reading={{ ...reading, status: "completed", interpretation } as Reading}
+      reading={
+        {
+          ...reading,
+          status: "completed",
+          interpretation,
+          sources: [
+            {
+              source_id: "actual-source",
+              card_id: cards[0].id,
+              orientation: "reversed",
+              excerpt: "Historical excerpt",
+              content_version: "test-v1",
+              chunk_id: "retrieved-chunk",
+              reference: {
+                url: "https://www.gutenberg.org/ebooks/43548",
+                title: "Retrieved source",
+                license: "Public domain in the USA",
+                locator: "Part III",
+              },
+            },
+            {
+              source_id: "unrelated-source",
+              card_id: cards[0].id,
+              orientation: "upright",
+              excerpt: "Other",
+              content_version: "other",
+              reference: {
+                url: "https://example.test",
+                title: "Not cited",
+                license: "Test",
+                locator: "Other",
+              },
+            },
+          ],
+        } as Reading
+      }
       refresh={vi.fn()}
     />,
   );
   expect(screen.getByRole("heading", { name: "不确定性" })).toBeTruthy();
   expect(screen.getByText("Historical excerpt")).toBeTruthy();
   expect(screen.getByText("背景解释")).toBeTruthy();
+  expect(
+    screen.getByRole("link", { name: "查看历史资料" }).getAttribute("href"),
+  ).toBe("https://www.gutenberg.org/ebooks/43548");
+  expect(screen.getByText(/已检索知识切片/)).toBeTruthy();
+  expect(screen.queryByText("Not cited")).toBeNull();
   expect(screen.queryByRole("button", { name: "生成 AI 解读" })).toBeNull();
   expect(fetchMock).not.toHaveBeenCalled();
 });

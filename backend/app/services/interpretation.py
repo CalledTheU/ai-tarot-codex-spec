@@ -15,6 +15,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from app.agent.context import source_context
 from app.agent.graph import build_graph, run_graph
 from app.agent.prompts import PROMPT_VERSION
+from app.agent.retrieval import retrieve
 from app.config import settings
 from app.models import AgentRun, Reading
 from app.repositories.readings import lock_user
@@ -29,7 +30,13 @@ def result(reading, sources, include_sources):
         "reading_id": reading.id,
         "status": "completed",
         "interpretation": reading.interpretation,
-        "sources": sources if include_sources else [],
+        "sources": (
+            reading.interpretation_sources
+            if reading.interpretation_sources is not None
+            else sources
+        )
+        if include_sources
+        else [],
         "run_id": reading.active_run_id,
     }
 
@@ -91,7 +98,7 @@ def claim(session, user_id, reading_id, adapter):
     return reading, cards, sources, run.id
 
 
-def finish(session, user_id, reading_id, run_id, output, error, diagnostics):
+def finish(session, user_id, reading_id, run_id, output, error, diagnostics, sources=None):
     # The run ID fences late responses from an expired/crashed attempt.
     reading = require_owned(session, reading_id, user_id, lock=True)
     if reading.active_run_id != run_id or reading.status != "processing":
@@ -105,6 +112,7 @@ def finish(session, user_id, reading_id, run_id, output, error, diagnostics):
     if output is not None and error is None:
         reading.interpretation = output
         reading.interpretation_version = PROMPT_VERSION
+        reading.interpretation_sources = sources
     session.commit()
     return reading
 
@@ -154,6 +162,7 @@ async def interpret(session, user, reading_id, options, adapter):
             state.get("final_result"),
             state.get("error_code"),
             diagnostics(),
+            sources=state["knowledge_chunks"],
         )
         return (
             result(reading, sources, options.include_sources) if not state.get("error_code") else {}
@@ -166,8 +175,11 @@ async def interpret(session, user, reading_id, options, adapter):
             "elapsed_ms": int((time.monotonic() - started) * 1000),
         }
 
+    async def retrieve_knowledge(state):
+        return await retrieve(session, state["cards"], state["knowledge_chunks"], state["question"])
+
     try:
-        graph = build_graph(load_context, persist_result, adapter, progress)
+        graph = build_graph(load_context, persist_result, adapter, progress, retrieve_knowledge)
         try:
             state = await run_graph(
                 graph,

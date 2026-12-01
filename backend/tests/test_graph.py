@@ -37,15 +37,17 @@ def snapshot(client, headers, reading):
 def test_graph_repairs_once_and_reuses_snapshot(setup, db_engine, invalid):
     client, headers, reading, model = setup
     original = snapshot(client, headers, reading)
+    draft_marker = "untrusted-draft-canary-5c52d9"
 
     async def repairable(prompt):
         assert get_tracing_context()["enabled"] is False
         if len(model.prompts) == 1:
             output = valid_output(prompt)
             if invalid == "json":
-                return ModelResult("secret raw draft: not JSON", {"total_tokens": 11})
+                return ModelResult(draft_marker + ": not JSON", {"total_tokens": 11})
+            output["summary"] = draft_marker
             if invalid == "source":
-                output["card_interpretations"][0]["source_ids"] = ["secret invented source"]
+                output["card_interpretations"][0]["source_ids"] = [draft_marker]
             if invalid == "orientation":
                 item = output["card_interpretations"][0]
                 item["orientation"] = "reversed" if item["orientation"] == "upright" else "upright"
@@ -59,18 +61,19 @@ def test_graph_repairs_once_and_reuses_snapshot(setup, db_engine, invalid):
     first, repaired = map(json.loads, model.prompts)
     assert first["untrusted_context"] == repaired["untrusted_context"]
     assert "repair" not in first and repaired["repair"]["validation_errors"]
-    assert "secret" not in model.prompts[1]
+    assert draft_marker not in model.prompts[1]
     assert snapshot(client, headers, reading) == original
     with Session(db_engine) as session:
         run = session.scalar(select(AgentRun))
         assert run.status == "completed" and run.error_code is None
         assert run.provider == model.provider and run.model_name == model.model_name
-        assert run.prompt_version == "langgraph-interpretation-v1"
+        assert run.prompt_version == "rag-interpretation-v1"
         assert run.diagnostics["model_calls"] == 2
         assert run.diagnostics["repair_count"] == run.diagnostics["retry_count"] == 1
         assert run.diagnostics["usage"] == {"total_tokens": 33}
         assert run.diagnostics["nodes"] == [
             "load_context",
+            "retrieve_knowledge",
             "build_context",
             "generate_interpretation",
             "validate_interpretation",
@@ -78,7 +81,7 @@ def test_graph_repairs_once_and_reuses_snapshot(setup, db_engine, invalid):
             "validate_interpretation",
             "persist_result",
         ]
-        assert "secret" not in json.dumps(run.diagnostics)
+        assert draft_marker not in json.dumps(run.diagnostics)
     assert interpret(client, headers, reading).json() == response.json()
     assert len(model.prompts) == 2
 
@@ -88,6 +91,7 @@ def test_graph_repairs_once_and_reuses_snapshot(setup, db_engine, invalid):
     [
         ("invalid", "INVALID_MODEL_OUTPUT"),
         ("provider", "MODEL_UNAVAILABLE"),
+        ("incomplete", "MODEL_INCOMPLETE"),
         ("timeout", "MODEL_TIMEOUT"),
     ],
 )
@@ -100,6 +104,8 @@ def test_repair_failure_is_terminal_and_does_not_persist_draft(setup, db_engine,
             return ModelResult("secret broken JSON", {"completion_tokens": 7})
         if failure == "timeout":
             raise TimeoutError("secret")
+        if failure == "incomplete":
+            raise ModelUnavailable("MODEL_INCOMPLETE")
         raise ModelUnavailable("secret")
 
     model.behavior = broken

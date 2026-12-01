@@ -10,6 +10,7 @@ from langsmith import tracing_context
 from pydantic import ValidationError
 
 from app.agent.prompts import build_prompt
+from app.agent.retrieval import RetrievalUnavailable
 from app.agent.state import InterpretationState
 from app.agent.validators import validate
 from app.llm import ModelAdapter, ModelUnavailable
@@ -20,10 +21,20 @@ VALIDATION_CODES = {
     "SOURCE_MISMATCH",
     "MEANING_MISMATCH",
 }
+SAFE_MODEL_CODES = {
+    "MODEL_UNAVAILABLE",
+    "MODEL_NOT_CONFIGURED",
+    "MODEL_RESPONSE_TOO_LARGE",
+    "MODEL_INCOMPLETE",
+}
 
 
 def build_graph(
-    load_context: Callable, persist_result: Callable, adapter: ModelAdapter, progress: dict
+    load_context: Callable,
+    persist_result: Callable,
+    adapter: ModelAdapter,
+    progress: dict,
+    retrieve_knowledge: Callable | None = None,
 ):
     """Per-request graph; services/credentials stay in closures, never in serializable state."""
 
@@ -40,19 +51,32 @@ def build_graph(
         return record(state, "load_context", **context)
 
     async def build(state):
-        return record(state, "build_context", prompt=build_prompt(state))
+        prompt = build_prompt(state)
+        if len(prompt) > 64000:
+            return record(state, "build_context", error_code="CONTEXT_TOO_LARGE")
+        return record(state, "build_context", prompt=prompt)
+
+    async def retrieve(state):
+        try:
+            sources = (
+                await retrieve_knowledge(state) if retrieve_knowledge else state["knowledge_chunks"]
+            )
+            return record(state, "retrieve_knowledge", knowledge_chunks=sources)
+        except RetrievalUnavailable:
+            return record(state, "retrieve_knowledge", error_code="RETRIEVAL_UNAVAILABLE")
 
     async def call_model(state, *, repair=False):
         node = "repair_interpretation" if repair else "generate_interpretation"
+        prompt = build_prompt(state, repair=True) if repair else state["prompt"]
+        if len(prompt) > 64000:
+            return record(state, node, error_code="CONTEXT_TOO_LARGE", draft="")
         counts = {
             "model_calls": state.get("model_calls", 0) + 1,
             "repair_count": 1 if repair else 0,
         }
         updates = record(state, node, **counts)
         try:
-            response = await adapter.generate(
-                build_prompt(state, repair=True) if repair else state["prompt"]
-            )
+            response = await adapter.generate(prompt)
             usage = dict(state.get("usage", {}))
             for key, value in response.usage.items():
                 if (
@@ -65,8 +89,11 @@ def build_graph(
             progress["usage"] = usage
         except TimeoutError:
             updates.update(error_code="MODEL_TIMEOUT", draft="")
-        except ModelUnavailable:
-            updates.update(error_code="MODEL_UNAVAILABLE", draft="")
+        except ModelUnavailable as exc:
+            code = str(exc)
+            updates.update(
+                error_code=code if code in SAFE_MODEL_CODES else "MODEL_UNAVAILABLE", draft=""
+            )
         except asyncio.CancelledError:
             raise
         except Exception:
@@ -81,7 +108,7 @@ def build_graph(
 
     async def validate_output(state):
         try:
-            output = validate(state["draft"], state["cards"])
+            output = validate(state["draft"], state["cards"], state["knowledge_chunks"])
             return record(
                 state,
                 "validate_interpretation",
@@ -121,6 +148,7 @@ def build_graph(
     graph = StateGraph(InterpretationState)
     for name, node in (
         ("load_context", load),
+        ("retrieve_knowledge", retrieve),
         ("build_context", build),
         ("generate_interpretation", generate),
         ("validate_interpretation", validate_output),
@@ -131,10 +159,19 @@ def build_graph(
     graph.add_edge(START, "load_context")
     graph.add_conditional_edges(
         "load_context",
-        lambda state: END if state.get("response") else "build_context",
-        [END, "build_context"],
+        lambda state: END if state.get("response") else "retrieve_knowledge",
+        [END, "retrieve_knowledge"],
     )
-    graph.add_edge("build_context", "generate_interpretation")
+    graph.add_conditional_edges(
+        "retrieve_knowledge",
+        lambda state: "persist_result" if state.get("error_code") else "build_context",
+        ["persist_result", "build_context"],
+    )
+    graph.add_conditional_edges(
+        "build_context",
+        lambda state: "persist_result" if state.get("error_code") else "generate_interpretation",
+        ["persist_result", "generate_interpretation"],
+    )
     graph.add_conditional_edges(
         "generate_interpretation", after_call, ["persist_result", "validate_interpretation"]
     )

@@ -5,6 +5,7 @@
 from datetime import UTC, datetime
 from uuid import UUID, uuid4
 
+from pgvector.sqlalchemy import Vector
 from sqlalchemy import (
     JSON,
     Boolean,
@@ -152,6 +153,7 @@ class Reading(Identity, Timestamps, Base):
     cards_snapshot: Mapped[list] = mapped_column(json_type)
     interpretation: Mapped[dict | None] = mapped_column(json_type)
     interpretation_version: Mapped[str | None] = mapped_column(String(40))
+    interpretation_sources: Mapped[list | None] = mapped_column(json_type)
 
 
 class ReadingCard(Identity, Base):
@@ -208,3 +210,49 @@ class AgentRun(Identity, Base):
     error_code: Mapped[str | None] = mapped_column(String(100))
     started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class KnowledgeDocument(Identity, Base):
+    __tablename__ = "knowledge_documents"
+    __table_args__ = (UniqueConstraint("source_id", "version", "content_hash"),)
+    source_id: Mapped[str] = mapped_column(String(100))
+    title: Mapped[str] = mapped_column(Text)
+    source_type: Mapped[str] = mapped_column(String(40))
+    license: Mapped[str] = mapped_column(Text)
+    version: Mapped[str] = mapped_column(String(100))
+    content_hash: Mapped[str] = mapped_column(String(64))
+    source_metadata: Mapped[dict] = mapped_column("metadata", json_type)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class KnowledgeChunk(Identity, Base):
+    __tablename__ = "knowledge_chunks"
+    __table_args__ = (
+        UniqueConstraint("document_id", "chunk_index"),
+        UniqueConstraint(
+            "document_id", "card_id", "orientation", "content_version", "content_hash"
+        ),
+        CheckConstraint("chunk_index >= 0", name="nonnegative_chunk"),
+        CheckConstraint("orientation IN ('upright', 'reversed')", name="chunk_orientation"),
+        CheckConstraint(
+            "(embedding IS NULL AND embedding_profile IS NULL AND embedding_dimensions IS NULL) OR "
+            "(embedding IS NOT NULL AND embedding_profile IS NOT NULL "
+            "AND embedding_dimensions BETWEEN 1 AND 2000)",
+            name="embedding_profile",
+        ),
+    )
+    document_id: Mapped[UUID] = mapped_column(
+        ForeignKey("knowledge_documents.id", ondelete="CASCADE")
+    )
+    chunk_index: Mapped[int] = mapped_column(Integer)
+    card_id: Mapped[UUID] = mapped_column(Uuid, index=True)
+    orientation: Mapped[str] = mapped_column(String(10))
+    content_version: Mapped[str] = mapped_column(String(40))
+    content_hash: Mapped[str] = mapped_column(String(64))
+    content: Mapped[str] = mapped_column(Text)
+    embedding: Mapped[list | None] = mapped_column(
+        JSON(none_as_null=True).with_variant(Vector(), "postgresql")
+    )
+    embedding_profile: Mapped[str | None] = mapped_column(String(64))
+    embedding_dimensions: Mapped[int | None] = mapped_column(Integer)
+    chunk_metadata: Mapped[dict] = mapped_column("metadata", json_type)
